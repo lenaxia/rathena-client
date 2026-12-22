@@ -41,3 +41,7 @@ validation/output/
 gokore_api_check
 new_api_check
 verify_new_api
+
+# TLC auto-generated trace dumps
+*_TTrace_*
+states/
