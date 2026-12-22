@@ -240,8 +240,13 @@ func (c *sessionCore) feed(data []byte) error {
 		return nil
 	}
 
-	// Step 1: append data to recvBuf.
+	// Step 1: append data to recvBuf. If append reallocated the backing
+	// array (capacity grows strictly on reallocation), rebase buf onto it
+	// so the copy-to-front below cannot truncate buffered bytes.
 	c.recvBuf = append(c.recvBuf, data...)
+	if cap(c.recvBuf) > cap(c.buf) {
+		c.buf = c.recvBuf[:cap(c.recvBuf)]
+	}
 
 	for len(c.recvBuf) >= 2 {
 		// Step 2a: read packet ID.
