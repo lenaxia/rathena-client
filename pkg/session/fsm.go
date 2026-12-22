@@ -517,15 +517,17 @@ func (f *ConnectionFSM) runCharPhase(ctx context.Context, charAddr string) (stri
 
 	charSess := NewCharSession(f.server.Packetver)
 
-	// For PACKETVER < 20170315, 0x0081 is used as HC_NOTIFY_ZONESVR (28 bytes fixed)
-	// AND as SC_NOTIFY_BAN (3 bytes). The char lengths table defaults to 3 (SC_NOTIFY_BAN).
-	// Override to 28 so the framing engine consumes a full HC_NOTIFY_ZONESVR frame.
-	// SC_NOTIFY_BAN arriving on the char connection during SelectingChar state will also
-	// be framed as 28 bytes — the handler reads only byte[2] (result) and ignores the rest,
-	// which is safe since SC_NOTIFY_BAN is always followed by connection close.
-	// Source: common/packets.hpp PACKET_HC_NOTIFY_ZONESVR = 28 bytes at PACKETVER=20120000.
+	// For PACKETVER < 20170315, HC_NOTIFY_ZONESVR is packet 0x0071 (28 bytes)
+	// and 0x0081 is exclusively SC_NOTIFY_BAN (3 bytes) — the two never share
+	// an ID. The generated char lengths table has no 0x0071 entry, so set it
+	// here.
+	// Sources: common/packets.hpp:313-320 DEFINE_PACKET_HEADER(HC_NOTIFY_ZONESVR, 0x71);
+	// historical client table db/packet_db.txt "0x0071,28" / "0x0081,3" (single
+	// occurrence of each ID across all client versions; snapshot ccebc42,
+	// 2014-11-09 — the file was removed from master after commit f0ab8d2,
+	// 2017-07-15).
 	if f.server.Packetver < 20170315 {
-		charSess.core.lengths[0x0081] = 28
+		charSess.core.lengths[0x0071] = 28
 	}
 
 	res := &charPhaseResult{}
@@ -540,32 +542,9 @@ func (f *ConnectionFSM) runCharPhase(ctx context.Context, charAddr string) (stri
 		res.done = true
 	})
 
-	// 0x0081 on char server — SC_NOTIFY_BAN or (for pv < 20170315) HC_NOTIFY_ZONESVR
-	// Disambiguate by payload size: SC_NOTIFY_BAN = 3 bytes; HC_NOTIFY_ZONESVR = 28 bytes.
+	// 0x0081 SC_NOTIFY_BAN (3 bytes) — forced-disconnect notification.
+	// Source: common/packets.hpp:323-327 PACKET_SC_NOTIFY_BAN.
 	charSess.core.registerHandler(0x0081, func(data []byte, _ uint32) {
-		if len(data) >= 28 {
-			// HC_NOTIFY_ZONESVR (PACKETVER < 20170315)
-			// struct: int16 + uint32 CID + char mapname[16] + uint32 ip + uint16 port
-			// Source: common/packets.hpp PACKET_HC_NOTIFY_ZONESVR at PACKETVER=20120000
-			cid := binary.LittleEndian.Uint32(data[2:6])
-			// rAthena writes: p.ip = htonl(...) — network byte order (big-endian).
-			// Source: char_clif.cpp:909 "p.ip = htonl(...)"
-			ip := binary.BigEndian.Uint32(data[22:26])
-			port := binary.LittleEndian.Uint16(data[26:28])
-			res.charID = cid
-			res.mapIP = ip
-			res.mapPort = port
-			f.charID = cid
-			rawName := data[6:22]
-			n := bytes.IndexByte(rawName, 0)
-			if n < 0 {
-				n = len(rawName)
-			}
-			res.mapName = strings.TrimSuffix(string(rawName[:n]), ".gat")
-			res.done = true
-			return
-		}
-		// SC_NOTIFY_BAN
 		code := byte(0)
 		if len(data) >= 3 {
 			code = data[2]
@@ -574,6 +553,33 @@ func (f *ConnectionFSM) runCharPhase(ctx context.Context, charAddr string) (stri
 			f.onServerNotify(NotifyInfo{Phase: PhaseChar, Code: code})
 		}
 		res.err = fmt.Errorf("fsm: char server notify ban (code=%d)", code)
+		res.done = true
+	})
+
+	// 0x0071 HC_NOTIFY_ZONESVR (PACKETVER < 20170315), 28 bytes:
+	// int16 + uint32 CID + char mapname[16] + uint32 ip + uint16 port.
+	// Source: common/packets.hpp:313-320; packet_db.txt "0x0071,28".
+	charSess.core.registerHandler(0x0071, func(data []byte, _ uint32) {
+		if len(data) < 28 {
+			res.err = fmt.Errorf("fsm: 0x0071 too short (%d bytes)", len(data))
+			res.done = true
+			return
+		}
+		cid := binary.LittleEndian.Uint32(data[2:6])
+		// rAthena writes: p.ip = htonl(...) — network byte order (big-endian).
+		// Source: char_clif.cpp:909 "p.ip = htonl(...)"
+		ip := binary.BigEndian.Uint32(data[22:26])
+		port := binary.LittleEndian.Uint16(data[26:28])
+		res.charID = cid
+		res.mapIP = ip
+		res.mapPort = port
+		f.charID = cid
+		rawName := data[6:22]
+		n := bytes.IndexByte(rawName, 0)
+		if n < 0 {
+			n = len(rawName)
+		}
+		res.mapName = strings.TrimSuffix(string(rawName[:n]), ".gat")
 		res.done = true
 	})
 

@@ -139,7 +139,7 @@ goKore calls fsm.Connect(ctx)
   → recv 0x006B / 0x099D: builds char list
   → FSM calls OnCharList callback → goKore returns chosen slot (uint8)
   → FSM sends 0x0066, continues Feed loop
-  → recv 0x0081 (PACKETVER < 20170315) / 0x0AC5 (≥ 20170315): extracts map addr, closes conn
+  → recv 0x0071 (PACKETVER < 20170315) / 0x0AC5 (≥ 20170315): extracts map addr, closes conn
   → FSM calls dialer(ctx, mapAddr) → net.Conn
   → FSM creates MapSession, sends 0x0436, runs Feed loop internally
   → recv 0x0073 / 0x0A18 / 0x02EB: [if MapLoadDelay > 0, wait delay] sends 0x007D + 0x007E/0x0360, transitions to Ready
@@ -321,10 +321,13 @@ CharAuth     ── recv 0x006C/0x0081 ─────────────�
 SelectingChar ── recv other ──────────────────────────────── (stay)
     │  call OnCharList(chars) → get slot
     │  send 0x0066(slot)
-    │  recv 0x0081/0x0AC5 → extract mapAddr, close conn
-    │    (0x0081 = HC_NOTIFY_ZONESVR for PACKETVER < 20170315;
+    │  recv 0x0071/0x0AC5 → extract mapAddr, close conn
+    │    (0x0071 = HC_NOTIFY_ZONESVR for PACKETVER < 20170315;
     │     0x0AC5 = HC_NOTIFY_ZONESVR for PACKETVER >= 20170315.
-    │     NOTE: 0x0081 is also SC_NOTIFY_BAN — see §20 for disambiguation.)
+    │     0x0081 on the char connection is exclusively SC_NOTIFY_BAN (3 bytes)
+    │     — no ID collision. Corrected 2026-12-22 against
+    │     common/packets.hpp:313-320 (DEFINE_PACKET_HEADER ... 0x71) and the
+    │     historical client table db/packet_db.txt ("0x0071,28", "0x0081,3").)
     ▼
 DialingMap   ── dial error ──────────────────────────────────► Failed
     │  dialer(ctx, mapAddr) succeeds → send 0x0436
@@ -358,7 +361,7 @@ Every step below happens with zero application involvement:
 | Recv `0x09A0` (PACKETVER ≥ 20130000) | Send `CH_CHARLIST_REQ` (0x09A1) × `p.total`; wait for `0x099D` pages |
 | Recv `0x099D` page(s) | Accumulate; when all pages received → call `OnCharList` |
 | After `OnCharList` returns slot | Send `0x0066` with chosen slot |
-| Recv `0x0081` (PACKETVER < 20170315) or `0x0AC5` (≥ 20170315) | Close char conn, dial map server, send `0x0436`. Source: `common/packets.hpp:290–308` (HEADER_HC_NOTIFY_ZONESVR). NOTE: `0x0081` == SC_NOTIFY_BAN on same connection — FSM distinguishes by payload size: SC_NOTIFY_BAN is 4 bytes; HC_NOTIFY_ZONESVR is ≥ 28 bytes. |
+| Recv `0x0071` (PACKETVER < 20170315) or `0x0AC5` (≥ 20170315) | Close char conn, dial map server, send `0x0436`. Source: `common/packets.hpp:290–320` (HEADER_HC_NOTIFY_ZONESVR). `0x0081` on the char connection is exclusively SC_NOTIFY_BAN (3 bytes) — no disambiguation needed (corrected 2026-12-22; see §4 state machine note). |
 | Recv `0x0283` (PACKETVER ≥ 20070521) | Store account ID echo; stay in MapAuth |
 | Recv `0x0073`/`0x0A18`/`0x02EB` | **[if `MapLoadDelay > 0`]** wait `MapLoadDelay` (context-cancellable). Send `0x007D` (map loaded) + `0x007E`/`0x0360` (tick sync) → call `OnReady` |
 

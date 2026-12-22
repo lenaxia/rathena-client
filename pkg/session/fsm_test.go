@@ -166,13 +166,15 @@ func buildCharRefuse(code uint8) []byte {
 	return pkt
 }
 
-// buildHCNotifyZonesvrPre builds a 0x0081 HC_NOTIFY_ZONESVR packet (PACKETVER < 20170315).
+// buildHCNotifyZonesvrPre builds a 0x0071 HC_NOTIFY_ZONESVR packet (PACKETVER < 20170315).
 // struct: int16 + uint32 CID + char mapname[16] + uint32 ip + uint16 port = 28 bytes
-// Source: common/packets.hpp PACKET_HC_NOTIFY_ZONESVR at PACKETVER=20120000
+// Sources: common/packets.hpp:313-320 (DEFINE_PACKET_HEADER(HC_NOTIFY_ZONESVR, 0x71));
+// historical client table db/packet_db.txt ("0x0071,28", single occurrence across
+// all client versions — snapshot ccebc42, 2014-11-09; file removed from master later).
 // IP is written big-endian (network order) to match rAthena: char_clif.cpp:909 htonl().
 func buildHCNotifyZonesvrPre(cid, ip uint32, port uint16) []byte {
 	pkt := make([]byte, 28)
-	binary.LittleEndian.PutUint16(pkt[0:2], 0x0081)
+	binary.LittleEndian.PutUint16(pkt[0:2], 0x0071)
 	binary.LittleEndian.PutUint32(pkt[2:6], cid)
 	// mapname[16] at 6:22 — zero
 	binary.BigEndian.PutUint32(pkt[22:26], ip) // htonl — network byte order
@@ -299,7 +301,7 @@ func buildZCAID(aid uint32) []byte {
 // ── Integration tests ─────────────────────────────────────────────────────────
 
 // TestConnect_FullFlow_Pre20170315 tests the complete auth flow for PACKETVER < 20170315
-// (old login accept 0x0069, old zone server notify 0x0081 with ≥28 bytes).
+// (old login accept 0x0069, old zone server notify 0x0071 — 28 bytes).
 // Packet content is verified field-by-field — not just byte count.
 func TestConnect_FullFlow_Pre20170315(t *testing.T) {
 	const pv = uint32(20120000)
@@ -579,6 +581,78 @@ func TestConnect_ServerNotifyBan_Login(t *testing.T) {
 	}
 	if gotPhase != PhaseLogin {
 		t.Errorf("phase=%s, want login", gotPhase)
+	}
+}
+
+// TestConnect_ServerNotifyBan_CharConnection tests that a 3-byte SC_NOTIFY_BAN
+// (0x0081) arriving on the char connection during the legacy char phase frames
+// cleanly and fires OnServerNotify with PhaseChar.
+//
+// Regression for finding F1: the FSM previously forced lengths[0x0081] = 28
+// for pv < 20170315 to reuse 0x0081 as HC_NOTIFY_ZONESVR, so a genuine 3-byte
+// ban was framed as 28 bytes (swallowing whatever followed) unless the server
+// closed the connection. rAthena's dispatch loop continues after
+// chclif_send_auth_result (char_clif.cpp:1706-1749), so that assumption did
+// not hold. Client-side lengths: packet_db.txt "0x0081,3"; zonesvr is 0x0071,28
+// (common/packets.hpp:313-320).
+func TestConnect_ServerNotifyBan_CharConnection(t *testing.T) {
+	const pv = uint32(20120000)
+	const aid = uint32(2000001)
+	const sid1 = uint32(0xDEADBEEF)
+	const sid2 = uint32(0xCAFEBABE)
+	const banCode = uint8(2)
+
+	charServer := CharServerInfo{IP: 0x7F000001, Port: 6121, Name: "TestChar"}
+
+	loginScript := func(t *testing.T, conn net.Conn) {
+		mustDrain(t, conn, 55)
+		mustWrite(t, conn, buildLoginAcceptPre(sid1, aid, sid2, 1, []CharServerInfo{charServer}))
+	}
+	charScript := func(t *testing.T, conn net.Conn) {
+		mustDrain(t, conn, 17)
+		writeAccountIDEcho(t, conn, aid)
+		// rAthena char_clif.cpp:1706-1749 — the dispatch loop continues
+		// after chclif_send_auth_result; no connection close follows, and
+		// the ban may coalesce with preceding frames in one TCP segment.
+		batch := append(buildCharEnterAccept(nil), buildSCNotifyBan(banCode)...)
+		mustWrite(t, conn, batch)
+		// Best-effort drain of CH_SELECT_CHAR: unblocks the FSM's write.
+		// Never fatal — the FSM may already have finished with the ban.
+		_, _ = io.ReadFull(conn, make([]byte, 3))
+	}
+
+	server := ServerConfig{
+		LoginAddr:   "127.0.0.1:6900",
+		Packetver:   pv,
+		StepTimeout: 2 * time.Second,
+	}
+	creds := Credentials{Username: "test", Password: "pass", CharSlot: 0}
+
+	var gotCode uint8
+	notifyCalled := false
+	var gotPhase AuthPhase
+	loginFSM := New(server, creds, scriptedDialer(t, loginScript, charScript)).
+		OnServerNotify(func(ni NotifyInfo) {
+			notifyCalled = true
+			gotCode = ni.Code
+			gotPhase = ni.Phase
+		})
+
+	err := loginFSM.Connect(context.Background())
+	if err == nil {
+		t.Fatal("Connect: want error after ban, got nil")
+	}
+	if !strings.Contains(err.Error(), "notify ban") {
+		t.Errorf("Connect error = %v, want ban notify error", err)
+	}
+	if !notifyCalled {
+		t.Fatal("OnServerNotify was not called")
+	}
+	if gotCode != banCode {
+		t.Errorf("code=%d, want %d", gotCode, banCode)
+	}
+	if gotPhase != PhaseChar {
+		t.Errorf("phase=%s, want char", gotPhase)
 	}
 }
 
@@ -1549,10 +1623,11 @@ func encodePosDir(x, y uint16, dir uint8) [3]byte {
 	return b
 }
 
-// buildHCNotifyZonesvrPreWithMap builds a 0x0081 HC_NOTIFY_ZONESVR with an explicit map name.
+// buildHCNotifyZonesvrPreWithMap builds a 0x0071 HC_NOTIFY_ZONESVR with an explicit map name.
+// Sources: common/packets.hpp:313-320 (0x71); packet_db.txt "0x0071,28" (see buildHCNotifyZonesvrPre).
 func buildHCNotifyZonesvrPreWithMap(cid, ip uint32, port uint16, mapName string) []byte {
 	pkt := make([]byte, 28)
-	binary.LittleEndian.PutUint16(pkt[0:2], 0x0081)
+	binary.LittleEndian.PutUint16(pkt[0:2], 0x0071)
 	binary.LittleEndian.PutUint32(pkt[2:6], cid)
 	fsmCopyStr(pkt[6:22], mapName)
 	binary.BigEndian.PutUint32(pkt[22:26], ip)
