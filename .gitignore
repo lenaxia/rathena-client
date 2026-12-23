@@ -45,3 +45,7 @@ verify_new_api
 # TLC auto-generated trace dumps
 *_TTrace_*
 states/
+
+# local build artifacts
+fix-char-phase
+fix-zonesvr
