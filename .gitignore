@@ -49,3 +49,4 @@ states/
 # local build artifacts
 fix-char-phase
 fix-zonesvr
+bin/
