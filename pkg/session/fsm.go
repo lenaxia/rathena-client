@@ -19,6 +19,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"os"
 	"io"
 	"net"
 	"strings"
@@ -990,6 +991,9 @@ func (f *ConnectionFSM) feedStep(conn net.Conn, sess feeder, timeout time.Durati
 		return err
 	}
 	n, err := conn.Read(f.readBuf[:])
+	if os.Getenv("FSM_DEBUG_READS") != "" {
+		fmt.Printf("[fsm-debug] read %d bytes: % X\n", n, f.readBuf[:minInt2(n, 16)])
+	}
 	if n > 0 {
 		if ferr := sess.Feed(f.readBuf[:n]); ferr != nil {
 			var unk ErrUnknownPacket
@@ -1156,4 +1160,11 @@ func fsmEncodeTimeSyncResponse(packetver uint32) [6]byte {
 	}
 	// clientTick = 0 at bytes [2:6]
 	return p
+}
+
+func minInt2(a, b int) int {
+	if a < b {
+		return a
+	}
+	return b
 }
