@@ -14,8 +14,8 @@ on:
 
 jobs:
   respond:
-    uses: lenaxia/ai-workflows/.github/workflows/issue-opened.yml@v0.2.31
+    uses: lenaxia/ai-workflows/.github/workflows/issue-opened.yml@v0.2.32
     secrets: inherit
     with:
-      version: v0.2.31
+      version: v0.2.32
       project_name: rathena-client
